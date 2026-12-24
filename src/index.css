@@ -1,0 +1,27 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body {
+    font-family: 'Cairo', system-ui, sans-serif;
+    overscroll-behavior-y: contain;
+    -webkit-tap-highlight-color: transparent;
+  }
+  input, select, textarea {
+    font-size: 16px; /* Prevents iOS auto-zoom on focus */
+  }
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+.pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+
+@keyframes scanLine {
+  0%, 100% { transform: translateY(0%); opacity: 0.9; }
+  50% { transform: translateY(100%); opacity: 1; }
+}
+.animate-scan {
+  animation: scanLine 2s ease-in-out infinite;
+}
