@@ -119,7 +119,12 @@ export function getQueue() {
 }
 
 function saveQueue(q) {
-  localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+  } catch (e) {
+    console.error('Queue storage error:', e);
+    throw new Error('ذاكرة المتصفح ممتلئة — يرجى المزامنة أولاً أو تقليل الصور المرفقة أوفلاين');
+  }
 }
 
 export function enqueueOp(table_name, record_id, branch_id, data, is_deleted = false) {

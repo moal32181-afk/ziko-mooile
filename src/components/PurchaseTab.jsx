@@ -5,6 +5,7 @@ import {
 } from '../lib/localDb.js';
 import { PHONE_BRANDS, COLOR_OPTIONS, STORAGE_OPTIONS, RAM_OPTIONS } from '../lib/phoneBrands.js';
 import { compressCameraPhotoToWebP } from '../lib/imageCompressor.js';
+import { uploadMobileWebP } from '../lib/supabase.js';
 import ImeiScanner from './ImeiScanner.jsx';
 
 const emptyDeviceDraft = () => ({
@@ -81,7 +82,21 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
       const next = [...draft.images];
       for (const f of files.slice(0, remaining)) {
         const res = await compressCameraPhotoToWebP(f, { maxDim: 1000, targetMaxKB: 75 });
-        next.push(res);
+        let publicUrl = '';
+        if (navigator.onLine && res.blob) {
+          try {
+            publicUrl = await uploadMobileWebP(res.blob, 'draft');
+          } catch (_) {
+            publicUrl = '';
+          }
+        }
+        next.push({
+          url: publicUrl || res.dataUrl,
+          previewUrl: publicUrl || res.dataUrl,
+          originalKB: res.originalKB,
+          compressedKB: res.compressedKB,
+          savedPercent: res.savedPercent
+        });
       }
       setDraft((d) => ({ ...d, images: next }));
       const last = next[next.length - 1];
@@ -221,8 +236,8 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
           is_active: 1,
           is_reserved: 0,
           show_in_store: line.show_in_store ? 1 : 0,
-          // Store compressed WebP dataUrls; syncWithServer auto-uploads them to Supabase Storage & replaces with https:// URLs!
-          images: line.images.map((im) => im.dataUrl)
+          // Public https:// URL (uploaded immediately on capture) or compact WebP dataUrl fallback if offline
+          images: (line.images || []).map((im) => typeof im === 'string' ? im : (im.url || im.dataUrl)).filter(Boolean)
         };
         upsertLocalRecord('items', itemRecord, branchId);
 
@@ -299,6 +314,9 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
       setPaidAmount('');
       onToast(`✅ تم حفظ فاتورة الشراء ${invNumber} وجاري المزامنة`, 'success');
       onSaved();
+    } catch (err) {
+      console.error('Save purchase error:', err);
+      onToast(`خطأ في حفظ الفاتورة: ${err?.message || 'حاول مرة أخرى'}`, 'error');
     } finally {
       setSaving(false);
     }
@@ -518,7 +536,7 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
             <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
               {draft.images.map((im, idx) => (
                 <div key={idx} className="relative w-20 flex-shrink-0">
-                  <img src={im.dataUrl} alt="" className="w-20 h-20 rounded-xl object-cover border border-slate-200" />
+                  <img src={im.previewUrl || im.url || im.dataUrl} alt="" className="w-20 h-20 rounded-xl object-cover border border-slate-200" />
                   <span className="block text-[10px] font-bold text-emerald-700 text-center mt-0.5">{im.compressedKB}KB</span>
                   <button
                     type="button"
@@ -555,7 +573,7 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
               <div key={l.tempId} className="py-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">
                   {l.images[0] && (
-                    <img src={l.images[0].dataUrl} alt="" className="w-10 h-10 rounded-lg object-cover flex-shrink-0" />
+                    <img src={typeof l.images[0] === 'string' ? l.images[0] : (l.images[0].previewUrl || l.images[0].url || l.images[0].dataUrl)} alt="" className="w-10 h-10 rounded-lg object-cover flex-shrink-0" />
                   )}
                   <div className="min-w-0">
                     <div className="font-bold text-xs text-slate-900 truncate">{l.name}</div>

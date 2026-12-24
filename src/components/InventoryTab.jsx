@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { getTable, upsertLocalRecord, nextMobileId, formatCurrency } from '../lib/localDb.js';
 import { PHONE_BRANDS, COLOR_OPTIONS, STORAGE_OPTIONS } from '../lib/phoneBrands.js';
 import { compressCameraPhotoToWebP } from '../lib/imageCompressor.js';
+import { uploadMobileWebP } from '../lib/supabase.js';
 import ImeiScanner from './ImeiScanner.jsx';
 
 export default function InventoryTab({ branchId, currency, revision, onChanged, onToast, autoOpenAdd = false, onConsumedAutoOpen }) {
@@ -54,7 +55,13 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
       const next = [...(editing.images || [])];
       for (const f of files.slice(0, 6 - next.length)) {
         const res = await compressCameraPhotoToWebP(f, { maxDim: 1000, targetMaxKB: 75 });
-        next.push(res.dataUrl);
+        let finalUrl = res.dataUrl;
+        if (navigator.onLine && res.blob) {
+          try {
+            finalUrl = await uploadMobileWebP(res.blob, editing.id || 'item');
+          } catch (_) {}
+        }
+        next.push(finalUrl);
         onToast(`تم ضغط الصورة: ${res.originalKB}KB ← ${res.compressedKB}KB`, 'success');
       }
       setEditing((ed) => ({ ...ed, images: next }));
