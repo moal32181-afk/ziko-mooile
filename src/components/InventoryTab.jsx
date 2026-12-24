@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { getTable, upsertLocalRecord, nextMobileId, formatCurrency } from '../lib/localDb.js';
+import { getTable, upsertLocalRecord, nextMobileId, getNow, formatCurrency } from '../lib/localDb.js';
 import { PHONE_BRANDS, COLOR_OPTIONS, STORAGE_OPTIONS } from '../lib/phoneBrands.js';
 import { compressCameraPhotoToWebP } from '../lib/imageCompressor.js';
 import { uploadMobileWebP } from '../lib/supabase.js';
@@ -7,7 +7,9 @@ import ImeiScanner from './ImeiScanner.jsx';
 
 export default function InventoryTab({ branchId, currency, revision, onChanged, onToast, autoOpenAdd = false, onConsumedAutoOpen }) {
   const [search, setSearch] = useState('');
+  const [viewMode, setViewMode] = useState('active'); // active | archive
   const [filter, setFilter] = useState('all'); // all | phone | accessory | reserved | low
+  const [restoring, setRestoring] = useState(null); // { item, buyPrice, salePrice, qty, battery, deductTreasury }
   const [showScanner, setShowScanner] = useState(false);
   const [scanTarget, setScanTarget] = useState('search'); // search | modal
   const [editing, setEditing] = useState(autoOpenAdd ? {
@@ -22,8 +24,20 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
     if (autoOpenAdd && onConsumedAutoOpen) onConsumedAutoOpen();
   }, [autoOpenAdd, onConsumedAutoOpen]);
 
+  const { activeCount, archiveCount } = useMemo(() => {
+    const all = getTable('items', branchId);
+    const active = all.filter((i) => (Number(i.quantity) || 0) > 0).length;
+    return { activeCount: active, archiveCount: all.length - active };
+  }, [branchId, revision]);
+
   const items = useMemo(() => {
     let list = getTable('items', branchId);
+    // Keep active inventory clean: only available items in main tab, sold/out in archive drafts tab
+    if (viewMode === 'archive') {
+      list = list.filter((i) => (Number(i.quantity) || 0) <= 0);
+    } else {
+      list = list.filter((i) => (Number(i.quantity) || 0) > 0);
+    }
     const q = search.trim().toLowerCase();
     if (q) {
       list = list.filter((i) =>
@@ -37,7 +51,52 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
     else if (filter === 'reserved') list = list.filter((i) => Boolean(i.is_reserved) && Number(i.quantity) > 0);
     else if (filter === 'low') list = list.filter((i) => Number(i.quantity) <= (Number(i.min_quantity) || 0));
     return list.slice().sort((a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0));
-  }, [branchId, search, filter, revision]);
+  }, [branchId, viewMode, search, filter, revision]);
+
+  const confirmRestore = () => {
+    if (!restoring) return;
+    const { item, buyPrice, salePrice, qty, battery, deductTreasury } = restoring;
+    const buy = Number(buyPrice) || 0;
+    const sell = Number(salePrice) || 0;
+    const q = Math.max(1, Number(qty) || 1);
+    const updated = {
+      ...item,
+      purchase_price: buy,
+      sale_price: sell,
+      quantity: q,
+      is_active: 1,
+      is_reserved: 0,
+      show_in_store: 1
+    };
+    if (battery) updated.battery_health = Number(battery);
+    upsertLocalRecord('items', updated, branchId);
+    upsertLocalRecord('stock_movements', {
+      id: nextMobileId(),
+      item_id: item.id,
+      warehouse_id: item.warehouse_id || 1,
+      type: 'in',
+      quantity: q,
+      quantity_before: 0,
+      quantity_after: q,
+      notes: `استعادة وإعادة شراء من أرشيف المباع بسعر ${buy} ج.م`,
+      date: getNow()
+    }, branchId);
+    if (deductTreasury && buy > 0) {
+      upsertLocalRecord('treasury_movements', {
+        id: nextMobileId(),
+        date: getNow(),
+        type: 'expense',
+        category_id: 5,
+        amount: buy * q,
+        payment_method: 'cash',
+        description: `إعادة شراء جهاز مستعاد: ${item.name} (${q} × ${buy} ج.م)`
+      }, branchId);
+    }
+    setRestoring(null);
+    setViewMode('active');
+    onChanged();
+    onToast('♻️ تمت استعادة الجهاز للمخزون والمتجر بدون تكرار', 'success');
+  };
 
   const toggleReserve = (item) => {
     const next = item.is_reserved ? 0 : 1;
@@ -142,6 +201,22 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
         </button>
       </div>
 
+      {/* Active Inventory vs Sold Archive (Drafts) Switch */}
+      <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-2xl text-xs font-extrabold">
+        <button
+          onClick={() => setViewMode('active')}
+          className={`py-2 rounded-xl transition-all ${viewMode === 'active' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600'}`}
+        >
+          🟢 المتاح بالمخزون ({activeCount})
+        </button>
+        <button
+          onClick={() => setViewMode('archive')}
+          className={`py-2 rounded-xl transition-all ${viewMode === 'archive' ? 'bg-white text-amber-700 shadow-xs' : 'text-slate-600'}`}
+        >
+          🗂️ أرشيف المباع / درفتات ({archiveCount})
+        </button>
+      </div>
+
       {/* Filter Chips */}
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar pb-0.5 text-xs font-bold">
         {[
@@ -198,7 +273,21 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
                 </div>
 
                 <div className="flex flex-col gap-1.5 flex-shrink-0">
-                  {qty > 0 && (
+                  {qty <= 0 ? (
+                    <button
+                      onClick={() => setRestoring({
+                        item,
+                        buyPrice: item.purchase_price || '',
+                        salePrice: item.sale_price || '',
+                        qty: 1,
+                        battery: item.battery_health || '',
+                        deductTreasury: true
+                      })}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-extrabold"
+                    >
+                      ♻️ استعادة
+                    </button>
+                  ) : (
                     <button
                       onClick={() => toggleReserve(item)}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${isRes ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'}`}
@@ -311,6 +400,50 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
                 💾 حفظ ومزامنة
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Restore Sold Item Modal */}
+      {restoring && (
+        <div className="fixed inset-0 z-50 bg-slate-900/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white w-full sm:max-w-sm rounded-t-3xl sm:rounded-3xl p-4 space-y-3 pb-safe">
+            <div className="flex items-center justify-between">
+              <h3 className="font-extrabold text-base">♻️ استعادة وإعادة شراء الجهاز</h3>
+              <button onClick={() => setRestoring(null)} className="w-8 h-8 rounded-full bg-slate-100 font-bold">✕</button>
+            </div>
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+              <div>{restoring.item.name}</div>
+              {restoring.item.imei && <div className="text-[11px] text-amber-700 mt-0.5" dir="ltr">IMEI: {restoring.item.imei}</div>}
+              <div className="text-[10px] text-slate-600 mt-1">سيتم استعادة نفس السجل بدون تكرار مع تحديث السعر الفعلي الجديد.</div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold text-slate-500">سعر الشراء الفعلي</label>
+                <input type="number" value={restoring.buyPrice} onChange={(e) => setRestoring((r) => ({ ...r, buyPrice: e.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-black" />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-500">سعر البيع الجديد</label>
+                <input type="number" value={restoring.salePrice} onChange={(e) => setRestoring((r) => ({ ...r, salePrice: e.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-black text-blue-700" />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold text-slate-500">الكمية</label>
+                <input type="number" min="1" value={restoring.qty} onChange={(e) => setRestoring((r) => ({ ...r, qty: e.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-slate-500">البطارية %</label>
+                <input type="number" min="1" max="100" value={restoring.battery} onChange={(e) => setRestoring((r) => ({ ...r, battery: e.target.value }))} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold" />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+              <input type="checkbox" checked={restoring.deductTreasury} onChange={(e) => setRestoring((r) => ({ ...r, deductTreasury: e.target.checked }))} />
+              خصم التكلفة من خزينة الفرع كمصروف مشتريات
+            </label>
+            <button onClick={confirmRestore} className="w-full py-3 rounded-xl bg-emerald-600 text-white font-black text-sm">
+              ♻️ استعادة للمخزون والمتجر الآن
+            </button>
           </div>
         </div>
       )}

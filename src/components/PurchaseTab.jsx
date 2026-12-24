@@ -57,21 +57,23 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
 
-  const existingImeisMap = useMemo(() => {
-    const map = new Map();
+  const { existingImeisMap, archivedImeisMap } = useMemo(() => {
+    const activeMap = new Map();
+    const archMap = new Map();
     const allItems = getTable('items', branchId);
     for (const it of allItems) {
       const code = String(it.imei || '').trim();
-      if (code && (Number(it.quantity) || 0) > 0) {
-        map.set(code, it.name || 'جهاز بالمخزون');
-      }
+      if (!code) continue;
+      if ((Number(it.quantity) || 0) > 0) activeMap.set(code, it.name || 'جهاز بالمخزون');
+      else archMap.set(code, it);
     }
-    return map;
+    return { existingImeisMap: activeMap, archivedImeisMap: archMap };
   }, [branchId]);
 
   const draftImeiTrimmed = String(draft.imei || '').trim();
   const duplicateInLines = draft.item_type === 'phone' && draftImeiTrimmed && lines.some((l) => String(l.imei || '').trim() === draftImeiTrimmed);
   const duplicateInStockName = draft.item_type === 'phone' && draftImeiTrimmed ? existingImeisMap.get(draftImeiTrimmed) : null;
+  const archivedMatchItem = draft.item_type === 'phone' && draftImeiTrimmed && !duplicateInStockName ? archivedImeisMap.get(draftImeiTrimmed) : null;
   const expectedProfit = (Number(draft.sale_price) || 0) - (Number(draft.purchase_price) || 0);
 
   const modelsForBrand = PHONE_BRANDS[draft.brand] || [];
@@ -236,9 +238,10 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
         created_at: now
       }, branchId);
 
-      // 2. Save each device into items + invoice_items + stock_movements
+      // 2. Save each device into items (re-using existing record ID if restored from Sold Archive!) + invoice_items + stock_movements
       for (const line of lines) {
-        const itemId = nextMobileId();
+        const archivedPrev = line.restoreItemId ? null : (line.item_type === 'phone' && line.imei ? archivedImeisMap.get(String(line.imei).trim()) : null);
+        const itemId = line.restoreItemId || archivedPrev?.id || nextMobileId();
         const itemRecord = {
           id: itemId,
           code: line.imei ? line.imei.slice(-6) : `ITM-${String(itemId).slice(-5)}`,
@@ -411,6 +414,27 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
             {(duplicateInLines || duplicateInStockName) && (
               <div className="text-[11px] font-extrabold text-rose-600">
                 ⚠️ {duplicateInLines ? 'هذا الرقم مضاف بالفعل داخل الفاتورة الحالية!' : `هذا الجهاز موجود بالفعل بالمخزون (${duplicateInStockName})`}
+              </div>
+            )}
+            {archivedMatchItem && (
+              <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900 space-y-1.5">
+                <div>♻️ هذا الجهاز سبق بيعه وموجود في أرشيف المباع: <strong>{archivedMatchItem.name}</strong></div>
+                <button
+                  type="button"
+                  onClick={() => setDraft((d) => ({
+                    ...d,
+                    restoreItemId: archivedMatchItem.id,
+                    brand: archivedMatchItem.brand || d.brand,
+                    model: archivedMatchItem.model || d.model,
+                    color: archivedMatchItem.color || d.color,
+                    storage: archivedMatchItem.storage || d.storage,
+                    name: archivedMatchItem.name || d.name,
+                    battery_health: archivedMatchItem.battery_health || d.battery_health
+                  }))}
+                  className="w-full py-1.5 rounded-lg bg-amber-600 text-white font-extrabold"
+                >
+                  تعبئة بياناته لاستعادته وإعادة شرائه بالسعر الجديد (بدون تكرار)
+                </button>
               </div>
             )}
           </div>
