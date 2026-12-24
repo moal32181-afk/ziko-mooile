@@ -96,6 +96,7 @@ export default function App() {
       setOpenAddOnInventory(true);
     }
     setTab(targetTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleLocalChange = () => {
@@ -176,6 +177,7 @@ export default function App() {
             onSaved={() => {
               handleLocalChange();
               setTab('dashboard');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
             onToast={showToast}
           />

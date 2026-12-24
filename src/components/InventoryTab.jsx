@@ -74,6 +74,16 @@ export default function InventoryTab({ branchId, currency, revision, onChanged, 
 
   const saveEditing = () => {
     if (!editing) return;
+    const imeiTrim = String(editing.imei || '').trim();
+    if (editing.item_type === 'phone' && imeiTrim) {
+      const dup = getTable('items', branchId).find(
+        (i) => String(i.imei || '').trim() === imeiTrim && Number(i.id) !== Number(editing.id) && (Number(i.quantity) || 0) > 0
+      );
+      if (dup) {
+        onToast(`⚠️ هذا الـ IMEI مسجل بالفعل للجهاز: ${dup.name}`, 'error');
+        return;
+      }
+    }
     const finalName = editing.name?.trim() || (editing.item_type === 'phone'
       ? [editing.brand, editing.model, editing.storage, editing.color, editing.condition === 'used' ? 'مستعمل' : ''].filter(Boolean).join(' ')
       : '');

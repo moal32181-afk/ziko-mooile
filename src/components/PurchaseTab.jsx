@@ -53,8 +53,26 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
   const [showScanner, setShowScanner] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+
+  const existingImeisMap = useMemo(() => {
+    const map = new Map();
+    const allItems = getTable('items', branchId);
+    for (const it of allItems) {
+      const code = String(it.imei || '').trim();
+      if (code && (Number(it.quantity) || 0) > 0) {
+        map.set(code, it.name || 'جهاز بالمخزون');
+      }
+    }
+    return map;
+  }, [branchId]);
+
+  const draftImeiTrimmed = String(draft.imei || '').trim();
+  const duplicateInLines = draft.item_type === 'phone' && draftImeiTrimmed && lines.some((l) => String(l.imei || '').trim() === draftImeiTrimmed);
+  const duplicateInStockName = draft.item_type === 'phone' && draftImeiTrimmed ? existingImeisMap.get(draftImeiTrimmed) : null;
+  const expectedProfit = (Number(draft.sale_price) || 0) - (Number(draft.purchase_price) || 0);
 
   const modelsForBrand = PHONE_BRANDS[draft.brand] || [];
 
@@ -122,6 +140,14 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
       onToast('امسح أو أدخل رقم الـ IMEI للجهاز', 'warning');
       return;
     }
+    if (duplicateInLines) {
+      onToast('⚠️ هذا الـ IMEI مضاف بالفعل داخل نفس الفاتورة!', 'error');
+      return;
+    }
+    if (duplicateInStockName) {
+      onToast(`⚠️ هذا الجهاز موجود بالفعل في المخزون: ${duplicateInStockName}`, 'error');
+      return;
+    }
     if (!buyPrice || buyPrice <= 0) {
       onToast('أدخل سعر الشراء', 'warning');
       return;
@@ -147,10 +173,20 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
   const remainingCredit = Math.max(0, total - cashPaid);
 
   const handleSaveInvoice = () => {
+    if (savingRef.current) return;
     if (lines.length === 0) {
       onToast('أضف جهازاً واحداً على الأقل قبل حفظ الفاتورة', 'warning');
       return;
     }
+    // Final duplicate IMEI safety check before committing
+    for (const l of lines) {
+      const code = String(l.imei || '').trim();
+      if (l.item_type === 'phone' && code && existingImeisMap.has(code)) {
+        onToast(`⚠️ تم إلغاء الحفظ: الجهاز (${code}) موجود بالفعل بالمخزون!`, 'error');
+        return;
+      }
+    }
+    savingRef.current = true;
     setSaving(true);
     try {
       const now = getNow();
@@ -309,15 +345,18 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
       }
 
       setLines([]);
+      setDraft(emptyDeviceDraft());
       setNotes('');
+      setSupplierId('');
       setQuickSupplierName('');
       setPaidAmount('');
-      onToast(`✅ تم حفظ فاتورة الشراء ${invNumber} وجاري المزامنة`, 'success');
+      onToast(`✅ تم حفظ فاتورة الشراء ${invNumber} — وتم نقلك للرئيسية لمنع التكرار`, 'success');
       onSaved();
     } catch (err) {
       console.error('Save purchase error:', err);
       onToast(`خطأ في حفظ الفاتورة: ${err?.message || 'حاول مرة أخرى'}`, 'error');
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -364,9 +403,16 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
               value={draft.imei}
               onChange={(e) => setDraft((d) => ({ ...d, imei: e.target.value }))}
               placeholder="رقم IMEI (15 رقم)..."
-              className="w-full rounded-xl border border-blue-200 bg-white px-3.5 py-2.5 font-bold text-slate-900"
+              className={`w-full rounded-xl border bg-white px-3.5 py-2.5 font-bold text-slate-900 ${
+                duplicateInLines || duplicateInStockName ? 'border-rose-500 ring-2 ring-rose-200' : 'border-blue-200'
+              }`}
               dir="ltr"
             />
+            {(duplicateInLines || duplicateInStockName) && (
+              <div className="text-[11px] font-extrabold text-rose-600">
+                ⚠️ {duplicateInLines ? 'هذا الرقم مضاف بالفعل داخل الفاتورة الحالية!' : `هذا الجهاز موجود بالفعل بالمخزون (${duplicateInStockName})`}
+              </div>
+            )}
           </div>
         )}
 
@@ -505,6 +551,14 @@ export default function PurchaseTab({ branchId, user, currency, onSaved, onToast
             />
           </div>
         </div>
+        {Number(draft.purchase_price) > 0 && Number(draft.sale_price) > 0 && (
+          <div className={`px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center justify-between ${
+            expectedProfit >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+          }`}>
+            <span>الربح المتوقع لهذا الجهاز</span>
+            <span>{expectedProfit >= 0 ? '+' : ''}{formatCurrency(expectedProfit, currency)}</span>
+          </div>
+        )}
 
         {/* Camera Photo Capture + Auto Smart WebP Compression */}
         <div className="p-3 rounded-2xl bg-slate-50 border border-dashed border-slate-300 space-y-2.5">

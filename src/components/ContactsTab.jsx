@@ -43,15 +43,26 @@ export default function ContactsTab({ branchId, user, currency, revision, onChan
   }, [selected, branchId, revision]);
 
   const handleSaveNewContact = () => {
-    if (!newContact.name.trim()) {
+    const cleanName = newContact.name.trim();
+    const cleanPhone = newContact.phone.trim();
+    if (!cleanName) {
       onToast('أدخل الاسم', 'warning');
+      return;
+    }
+    const existing = getTable('contacts', branchId).find(
+      (c) => String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase() || (cleanPhone && String(c.phone || '').trim() === cleanPhone)
+    );
+    if (existing) {
+      setShowAdd(false);
+      setSelected(existing);
+      onToast(`⚠️ مسجل بالفعل — تم فتح حساب "${existing.name}"`, 'warning');
       return;
     }
     upsertLocalRecord('contacts', {
       id: nextMobileId(),
-      name: newContact.name.trim(),
+      name: cleanName,
       type: newContact.type,
-      phone: newContact.phone.trim(),
+      phone: cleanPhone,
       code: `${newContact.type === 'supplier' ? 'S' : 'C'}-${Date.now().toString().slice(-4)}`
     }, branchId);
     setNewContact({ name: '', type: 'customer', phone: '' });
